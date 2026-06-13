@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>LIVE TELEMETRY & PROFESSIONAL LAP TIMER</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        body { margin: 0; padding: 0; background: #111; font-family: sans-serif; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+        
+        /* 上部ヘッダー（横画面スマホ用に極限まで薄く圧縮） */
+        #header { background: #000; color: #fff; padding: 0 10px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #333; z-index: 10000; height: 30px; box-sizing: border-box; }
+        #title { font-size: 13px; font-weight: bold; letter-spacing: 1px; color: #00ffff; white-space: nowrap; }
+        #right_controls { display: flex; gap: 8px; align-items: center; }
+        #view_mode_indicator { font-size: 10px; font-weight: bold; color: #00ffcc; background: #111; border: 1px solid #333; padding: 2px 6px; border-radius: 3px; font-family: monospace; white-space: nowrap; }
+        #circuit_select { background: #222; color: #ffcc00; border: 1px solid #ffcc00; padding: 2px 4px; font-size: 11px; font-weight: bold; border-radius: 3px; cursor: pointer; max-width: 140px; }
+        #circuit_select:focus { outline: none; }
+        
+        /* 画面分割コンテナ（横画面スマホ用に比率を65%:35%へ最適化） */
+        #main_container { display: flex; flex: 1; width: 100vw; height: calc(100vh - 30px); position: relative; }
+        
+        /* 左側：マップエリア */
+        #map { width: 65%; height: 100%; background: #222; }
+        
+        /* 右側：データサイドバー（スクロール領域確保） */
+        #sidebar { width: 35%; height: 100%; background: #0a0a0a; border-left: 2px solid #222; display: flex; flex-direction: column; overflow-y: auto; box-sizing: border-box; padding: 6px; gap: 6px; }
+        
+        /* 各車両のステータスカード（縦幅を極限までコンパクト化） */
+        .car-status-card { 
+            display: flex; 
+            flex-direction: column;
+            background: #141414; 
+            border: 1px solid #2a2a2a; 
+            padding: 6px 8px; 
+            border-radius: 4px; 
+            font-family: monospace; 
+            gap: 4px;
+            box-sizing: border-box;
+        }
+        .priority-car-border {
+            border: 2px solid #00ffff !important;
+            background: #161c20 !important;
+        }
+        
+        /* レイアウト崩れの原因を修正したヘッダーロー */
+        .car-header-row { 
+            display: flex; 
+            align-items: center; 
+            justify-content: flex-start;
+            gap: 6px; 
+            border-bottom: 1px solid #222; 
+            padding-bottom: 4px;
+            width: 100%;
+            box-sizing: border-box;
+        }
+        .car-num { font-size: 12px; font-weight: bold; color: #aaa; background: #2a2a2a; text-align: center; padding: 2px 4px; border-radius: 3px; white-space: nowrap; }
+        
+        /* サイドバー内リアルタイム入力窓（タップしやすく幅を調整） */
+        .map-char-input {
+            background: #222;
+            color: #fff;
+            border: 1px solid #444;
+            padding: 2px;
+            width: 32px;
+            text-align: center;
+            font-size: 13px;
+            font-weight: bold;
+            border-radius: 3px;
+            box-sizing: border-box;
+        }
+        .map-char-input:focus { border-color: #00ffff; outline: none; }
+        .input-error { border-color: #ff003c !important; background: #3a121a !important; color: #ff003c !important; }
+
+        .priority-label { font-size: 9px; color: #00ffff; border: 1px solid #00ffff; padding: 1px 3px; border-radius: 2px; font-weight: bold; white-space: nowrap; }
+        
+        /* スピード表示位置を右端に絶対固定し、改行させない */
+        .car-speed { 
+            color: #0f0; 
+            font-size: 18px; 
+            font-weight: bold; 
+            text-align: right; 
+            margin-left: auto; 
+            white-space: nowrap;
+        }
+        
+        .car-meta-row { display: flex; justify-content: space-between; font-size: 11px; color: #888; margin-top: -2px; }
+        
+        /* ラップタイム表示（横画面スマホ用に横並びフレックスボックスに変更） */
+        .lap-times-vertical { display: flex; flex-direction: row; gap: 4px; width: 100%; box-sizing: border-box; }
+        .time-box-row { display: flex; flex: 1; justify-content: space-between; align-items: center; background: #1f1f1f; border: 1px solid #333; padding: 3px 6px; border-radius: 3px; }
+        .time-label { font-size: 9px; color: #aaa; letter-spacing: 0.5px; }
+        .time-value { font-size: 12px; font-weight: bold; color: #fff; }
+        
+        .best-update { color: #ff003c !important; font-weight: bold !important; text-shadow: 0 0 4px rgba(255,0,60,0.3); } 
+        .last-improved { background: #004d18 !important; border-color: #008f2d !important; } 
+        
+        .public-road-text { color: #888; font-size: 11px; text-align: right; width: 100%; box-sizing: border-box; }
+
+        /* マップ上の「○」形マーカースタイル */
+        .smooth-marker { transition: transform 0.2s linear !important; }
+        .car-marker-html {
+            display: flex; justify-content: center; align-items: center;
+            color: #fff; font-family: 'Arial', sans-serif;
+            font-size: 16px; font-weight: bold; border: 2px solid #ffffff;
+            border-radius: 50%; width: 34px; height: 34px;
+            box-shadow: 0 0 6px rgba(0, 0, 0, 0.6); text-align: center; 
+            box-sizing: border-box;
+        }
+    </style>
+</head>
+<body>
+
+<div id="header">
+    <div id="title">TEAM MULTI-TELEMETRY</div>
+    <div id="right_controls">
+        <div id="view_mode_indicator">VIEW: CENTER LOCK</div>
+        <select id="circuit_select">
+            <option value="public_road" selected>一般道テストモード</option>
+            <option value="tokachi">十勝スピードウェイ</option>
+            <option value="sugo">スポーツランドSUGO</option>
+            <option value="ebisu">エビスサーキット(東)</option>
+            <option value="maze">日本海間瀬サーキット</option>
+            <option value="motegi">モビリティリゾートもてぎ</option>
+            <option value="tsukuba">筑波サーキット</option>
+            <option value="fuji">富士スピードウェイ</option>
+            <option value="suzuka">鈴鹿サーキット</option>
+            <option value="central">セントラルサーキット</option>
+            <option value="okayama">岡山国際サーキット</option>
+            <option value="autopolis">オートポリス</option>
+        </select>
+    </div>
+</div>
+
+<div id="main_container">
+    <div id="map"></div>
+    <div id="sidebar"></div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/9.22.1/firebase-app.js";
+    import { getDatabase, ref, onValue, off } from "https://www.gstatic.com/firebasejs/9.22.1/firebase-database.js";
+
+    // =========================================================================
+    // 【超重要・現場注意】自車（大本命マシン）の管理ID定義
+    // M5StickC側の「const String MY_CAR_ID = "Car_001";」と1文字も違わずに完全一致させること。
+    // ここがズレると、画面中央への自動追従（CENTER LOCK）やサイドバー最上部固定が一切機能しません！
+    // =========================================================================
+    const PRIORITY_CAR_ID = "Car_001";
+
+    const firebaseConfig = {
+        databaseURL: "https://live-tracking-no-iphone-001-default-rtdb.asia-southeast1.firebasedatabase.app/"
+    };
+    
+    const app = initializeApp(firebaseConfig);
+    const db = getDatabase(app);
+
+    const map = L.map('map').setView([36.0, 137.0], 5);
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: '&copy; OpenStreetMap'
+    }).addTo(map);
+
+    const CIRCUIT_DICTIONARY = {
+        "tokachi": { dispName: "十勝スピードウェイ", viewCoords: [42.6310, 143.2920], zoom: 18, sfP1: { lat: 42.630760, lng: 143.292512 }, sfP2: { lat: 42.630473, lng: 143.292457 } },
+        "sugo": { dispName: "スポーツランドSUGO", viewCoords: [38.1422, 140.7777], zoom: 18, sfP1: { lat: 38.142416, lng: 140.777759 }, sfP2: { lat: 38.142133, lng: 140.777648 } },
+        "ebisu": { dispName: "エビスサーキット(東)", viewCoords: [37.6443, 140.3707], zoom: 18, sfP1: { lat: 37.644189, lng: 140.370670 }, sfP2: { lat: 37.644452, lng: 140.370823 } },
+        "maze": { dispName: "日本海間瀬サーキット", viewCoords: [37.7449, 138.8017], zoom: 18, sfP1: { lat: 37.745030, lng: 138.801710 }, sfP2: { lat: 37.744839, lng: 138.801781 } },
+        "motegi": { dispName: "モビリティリゾートもてぎ", viewCoords: [36.5328, 140.2265], zoom: 18, sfP1: { lat: 36.532684, lng: 140.226086 }, sfP2: { lat: 36.533083, lng: 140.226927 } },
+        "tsukuba": { dispName: "筑波サーキット", viewCoords: [36.1501, 139.9195], zoom: 19, sfP1: { lat: 36.150157, lng: 139.919394 }, sfP2: { lat: 36.150105, lng: 139.919696 } },
+        "fuji": { dispName: "富士スピードウェイ", viewCoords: [35.3721, 138.9271], zoom: 17, sfP1: { lat: 35.372213, lng: 138.926984 }, sfP2: { lat: 35.371975, lng: 138.927224 } },
+        "suzuka": { dispName: "鈴鹿サーキット", viewCoords: [34.8449, 136.5385], zoom: 17, sfP1: { lat: 34.845082, lng: 136.538722 }, sfP2: { lat: 34.844877, lng: 136.538420 } },
+        "central": { dispName: "セントラルサーキット", viewCoords: [35.0249, 134.9224], zoom: 18, sfP1: { lat: 35.024851, lng: 134.922494 }, sfP2: { lat: 35.024939, lng: 134.922305 } },
+        "okayama": { dispName: "岡山国際サーキット", viewCoords: [34.9143, 134.2190], zoom: 18, sfP1: { lat: 34.914280, lng: 134.218781 }, sfP2: { lat: 34.914303, lng: 134.219202 } },
+        "autopolis": { dispName: "オートポリス", viewCoords: [33.0387, 130.9732], zoom: 18, sfP1: { lat: 33.038849, lng: 130.973385 }, sfP2: { lat: 33.038581, lng: 130.973165 } },
+        "public_road": { dispName: "一般道テストモード", viewCoords: [35.0, 137.0], zoom: 16, sfP1: null, sfP2: null }
+    };
+
+    function formatLapTime(ms) {
+        if (ms <= 0 || isNaN(ms)) return "--'--\"--";
+        const totalSeconds = ms / 1000;
+        const minutes = Math.floor(totalSeconds / 60);
+        const seconds = Math.floor(totalSeconds % 60);
+        const cents = Math.floor((ms % 1000) / 10);
+        return `${minutes}'${seconds.toString().padStart(2, '0')}"${cents.toString().padStart(2, '0')}`;
+    }
+
+    function checkIntersection(a, b, c, d) {
+        const ta = (c.lng - d.lng) * (a.lat - c.lat) + (c.lat - d.lat) * (c.lng - a.lng);
+        const tb = (c.lng - d.lng) * (b.lat - c.lat) + (c.lat - d.lat) * (c.lng - b.lng);
+        const tc = (a.lng - b.lng) * (c.lat - a.lat) + (a.lat - b.lat) * (a.lng - c.lng);
+        const td = (a.lng - b.lng) * (d.lat - a.lat) + (a.lat - b.lat) * (a.lng - d.lng);
+        return (tc * td < 0) && (ta * tb < 0);
+    }
+
+    const activeCars = {};
+    const tailColors = ['#ff9500', '#4cd964', '#ff3b30', '#af52de', '#5ac8fa']; 
+    let colorIndex = 0;
+
+    const localCarNames = {};
+
+    let currentCircuitKey = null;
+    let liveDataRef = null;
+    let isMapCenteredMode = true; 
+    let hasInitialJump = false; 
+
+    document.getElementById('circuit_select').addEventListener('change', (e) => {
+        switchCircuitMode(e.target.value);
+    });
+
+    function switchCircuitMode(circuitKey) {
+        if (!CIRCUIT_DICTIONARY[circuitKey] || circuitKey === currentCircuitKey) return;
+
+        currentCircuitKey = circuitKey;
+        const config = CIRCUIT_DICTIONARY[currentCircuitKey];
+
+        map.setView(config.viewCoords, config.zoom);
+        hasInitialJump = false;
+
+        if (liveDataRef) { off(liveDataRef); }
+        Object.keys(activeCars).forEach(key => {
+            map.removeLayer(activeCars[key].marker);
+            map.removeLayer(activeCars[key].line);
+            if (activeCars[key].sfLineGeo) map.removeLayer(activeCars[key].sfLineGeo);
+            delete activeCars[key];
+        });
+        document.getElementById('sidebar').innerHTML = "";
+
+        startLiveTracking(currentCircuitKey);
+    }
+
+    // Aボタン監視
+    const statusRef = ref(db, 'current_status');
+    onValue(statusRef, (statusSnapshot) => {
+        const statusData = statusSnapshot.val();
+        if (!statusData) return;
+
+        if (statusData.view_mode) {
+            if (statusData.view_mode === "center") {
+                isMapCenteredMode = true;
+                document.getElementById('view_mode_indicator').innerText = "VIEW: CENTER LOCK";
+                document.getElementById('view_mode_indicator').style.color = "#00ffff";
+            } else {
+                isMapCenteredMode = false;
+                document.getElementById('view_mode_indicator').innerText = "VIEW: FREE VIEW";
+                document.getElementById('view_mode_indicator').style.color = "#ffffff";
+            }
+        }
+    });
+
+    window.handleNameInputChange = function(carId, inputElement) {
+        const value = inputElement.value.trim().toUpperCase();
+        
+        if (value === "") {
+            inputElement.classList.remove('input-error');
+            const defaultChar = carId.includes('_') ? carId.split('_')[1] : carId;
+            localCarNames[carId] = defaultChar;
+            updateMapMarkerIcon(carId);
+            return;
+        }
+
+        let isDuplicated = false;
+        Object.keys(localCarNames).forEach((otherCarId) => {
+            if (otherCarId !== carId && localCarNames[otherCarId] === value) {
+                isDuplicated = true;
+            }
+        });
+
+        if (isDuplicated) {
+            alert(`警告: 文字「${value}」は既に他の車両で使用されています！`);
+            inputElement.classList.add('input-error');
+            inputElement.value = localCarNames[carId] === (carId.includes('_') ? carId.split('_')[1] : carId) ? "" : localCarNames[carId];
+        } else {
+            inputElement.classList.remove('input-error');
+            localCarNames[carId] = value; 
+            updateMapMarkerIcon(carId);    
+        }
+    };
+
+    function updateMapMarkerIcon(carId) {
+        const carObj = activeCars[carId];
+        if (carObj) {
+            const currentDispChar = localCarNames[carId];
+            carObj.marker.setIcon(L.divIcon({
+                className: 'smooth-marker',
+                html: `<div class="car-marker-html" style="background:${carObj.color};">${currentDispChar}</div>`,
+                iconSize: [34, 34],
+                iconAnchor: [17, 17]
+            }));
+        }
+    }
+
+    function startLiveTracking(circuitKey) {
+        const config = CIRCUIT_DICTIONARY[circuitKey];
+        liveDataRef = ref(db, `${circuitKey}/live`);
+
+        const isCircuitMode = (circuitKey !== "public_road");
+        const currentHzString = isCircuitMode ? "5Hz" : "1Hz";
+
+        onValue(liveDataRef, (snapshot) => {
+            const allCarsData = snapshot.val();
+            if (!allCarsData) return;
+
+            Object.keys(allCarsData).forEach((carNo) => {
+                const liveData = allCarsData[carNo];
+                
+                const lat = parseFloat(liveData.lat);
+                const lng = parseFloat(liveData.lng);
+                const spd = liveData.speed ? parseFloat(liveData.speed) : 0;
+                const ts = liveData.time || Date.now();
+
+                if (isNaN(lat) || isNaN(lng) || lat === 0 || lng === 0) return;
+                const newPos = [lat, lng];
+
+                if (!hasInitialJump && carNo === PRIORITY_CAR_ID) {
+                    map.setView(newPos, config.zoom);
+                    hasInitialJump = true;
+                }
+
+                if (!activeCars[carNo]) {
+                    const currentLineColor = (carNo === PRIORITY_CAR_ID) ? '#007aff' : tailColors[colorIndex % tailColors.length];
+                    if (carNo !== PRIORITY_CAR_ID) colorIndex++;
+
+                    if (!localCarNames[carNo]) {
+                        localCarNames[carNo] = carNo.includes('_') ? carNo.split('_')[1] : carNo;
+                    }
+
+                    const customIcon = L.divIcon({
+                        className: 'smooth-marker',
+                        html: `<div class="car-marker-html" style="background:${currentLineColor};">${localCarNames[carNo]}</div>`,
+                        iconSize: [34, 34],
+                        iconAnchor: [17, 17]
+                    });
+
+                    const marker = L.marker(newPos, { icon: customIcon }).addTo(map);
+                    const line = L.polyline([], { color: currentLineColor, weight: 4, opacity: 0.8, lineJoin: 'round' }).addTo(map);
+
+                    let sfLineGeo = null;
+                    if (config.sfP1 && config.sfP2 && carNo === PRIORITY_CAR_ID) {
+                        sfLineGeo = L.polyline([[config.sfP1.lat, config.sfP1.lng], [config.sfP2.lat, config.sfP2.lng]], {
+                            color: '#ff003c', weight: 4, opacity: 0.9, dashArray: '5, 5'
+                        }).addTo(map);
+                    }
+
+                    activeCars[carNo] = {
+                        marker: marker,
+                        line: line,
+                        sfLineGeo: sfLineGeo,
+                        history: [newPos],
+                        color: currentLineColor,
+                        lastLat: lat,
+                        lastLng: lng,
+                        lastTs: ts, 
+                        lapCount: 0,
+                        lastCrossTs: null,
+                        bestLapMs: 9999999,
+                        lastLapMs: 0,
+                        prevLastLapMs: 0,
+                        isBestUpdatedThisLap: false,
+                        speed: spd
+                    };
+                    return;
+                }
+
+                const carObj = activeCars[carNo];
+                if (ts <= carObj.lastTs) return;
+
+                carObj.marker.setLatLng(newPos);
+                carObj.speed = spd;
+
+                if (isMapCenteredMode && carNo === PRIORITY_CAR_ID) {
+                    map.panTo(newPos);
+                }
+
+                if (isCircuitMode && config.sfP1 && config.sfP2) {
+                    const pA = { lat: carObj.lastLat, lng: carObj.lastLng };
+                    const pB = { lat: lat, lng: lng };
+                    const pC = config.sfP1;
+                    const pD = config.sfP2;
+
+                    if (checkIntersection(pA, pB, pC, pD)) {
+                        const exactCrossTs = ts;
+                        if (carObj.lastCrossTs !== null) {
+                            const lapTimeMs = exactCrossTs - carObj.lastCrossTs;
+                            if (lapTimeMs > 30000) {
+                                carObj.lapCount++;
+                                carObj.prevLastLapMs = carObj.lastLapMs;
+                                carObj.lastLapMs = lapTimeMs;
+
+                                if (carObj.lastLapMs < carObj.bestLapMs) {
+                                    carObj.bestLapMs = carObj.lastLapMs;
+                                    carObj.isBestUpdatedThisLap = true;
+                                } else {
+                                    carObj.isBestUpdatedThisLap = false;
+                                }
+                            }
+                        } else {
+                            carObj.lapCount = 0;
+                        }
+                        carObj.lastCrossTs = exactCrossTs;
+                    }
+                }
+
+                carObj.lastLat = lat;
+                carObj.lastLng = lng;
+                carObj.lastTs = ts;
+
+                carObj.history.push(newPos);
+                const maxHistoryLength = isCircuitMode ? 15 : 30;
+                if (carObj.history.length > maxHistoryLength) { carObj.history.shift(); }
+                carObj.line.setLatLngs(carObj.history);
+            });
+
+            const sortedCarIds = Object.keys(activeCars).sort((a, b) => {
+                if (a === PRIORITY_CAR_ID) return -1;
+                if (b === PRIORITY_CAR_ID) return 1;
+                return a.localeCompare(b);
+            });
+
+            let sidebarHtml = "";
+            sortedCarIds.forEach((id) => {
+                const carObj = activeCars[id];
+                
+                let currentLapProgressMs = 0;
+                if (isCircuitMode && carObj.lastCrossTs !== null) {
+                    currentLapProgressMs = Date.now() - carObj.lastCrossTs; 
+                }
+
+                const isLastImproved = (carObj.prevLastLapMs > 0 && carObj.lastLapMs < carObj.prevLastLapMs);
+                const bestClass = carObj.isBestUpdatedThisLap ? "best-update" : "";
+                const lastCellClass = isLastImproved ? "last-improved" : "";
+
+                const circuitUiStyle = isCircuitMode ? "display: flex;" : "display: none;";
+                const publicRoadUiStyle = isCircuitMode ? "display: none;" : "display: block;";
+                const cardHighlightClass = (id === PRIORITY_CAR_ID) ? "priority-car-border" : "";
+
+                const defaultVal = id.includes('_') ? id.split('_')[1] : id;
+                const currentValInBox = localCarNames[id] === defaultVal ? "" : localCarNames[id];
+
+                sidebarHtml += `
+                    <div class="car-status-card ${cardHighlightClass}" style="border-left: 5px solid ${carObj.color};">
+                        <div class="car-header-row">
+                            <div class="car-num">${id}</div>
+                            
+                            <input type="text" 
+                                   inputmode="tel" 
+                                   class="map-char-input" 
+                                   id="input_${id}" 
+                                   maxlength="2" 
+                                   placeholder="${defaultVal}" 
+                                   value="${currentValInBox}" 
+                                   onchange="handleNameInputChange('${id}', this)">
+                            
+                            ${id === PRIORITY_CAR_ID ? '<span class="priority-label">自車</span>' : ''}
+                            <div class="car-speed">${carObj.speed.toFixed(0)} <span style="font-size:10px;color:#666;font-weight:normal;">km/h</span></div>
+                        </div>
+                        
+                        <div class="car-meta-row" style="${circuitUiStyle}">
+                            <div>LAP: <b>${carObj.lapCount}</b></div>
+                        </div>
+
+                        <div class="lap-times-vertical" style="${circuitUiStyle}">
+                            <div class="time-box-row">
+                                <span class="time-label">BEST</span>
+                                <span class="time-value ${bestClass}">${carObj.bestLapMs === 9999999 ? "--'--\"--" : formatLapTime(carObj.bestLapMs)}</span>
+                            </div>
+                            <div class="time-box-row ${lastCellClass}">
+                                <span class="time-label">LAST</span>
+                                <span class="time-value">${carObj.lastLapMs === 0 ? "--'--\"--" : formatLapTime(carObj.lastLapMs)}</span>
+                            </div>
+                        </div>
+                        
+                        <div class="public-road-text" style="${publicRoadUiStyle}">
+                            位置同期中 (${currentHzString})
+                        </div>
+                    </div>
+                `;
+            });
+
+            const activeId = document.activeElement ? document.activeElement.id : null;
+            const activeSelectionStart = document.activeElement ? document.activeElement.selectionStart : null;
+
+            document.getElementById('sidebar').innerHTML = sidebarHtml;
+
+            if (activeId && document.getElementById(activeId)) {
+                document.getElementById(activeId).focus();
+                if (activeSelectionStart !== null) {
+                    document.getElementById(activeId).selectionStart = activeSelectionStart;
+                }
+            }
+        });
+    }
+
+    switchCircuitMode("public_road");
+</script>
+</body>
+</html>
